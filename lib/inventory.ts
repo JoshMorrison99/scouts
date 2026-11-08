@@ -38,6 +38,53 @@ export type Activity = {
   person: string;
   date: string;
 };
+
+export const kbInventoryId = (id: string) =>
+  id.trim().toUpperCase().replace(/^SC-/, "KB-");
+
+export function resolveInventoryId(
+  id: string,
+  aliases: Record<string, string>,
+) {
+  const key = id.trim().toUpperCase();
+  return aliases[key] || kbInventoryId(key);
+}
+
+// Keep every physical item when an older SC number meets an existing KB number.
+// Aliases retain the destination of QR labels printed before the migration.
+export function migrateInventoryNumbers(
+  equipment: Equipment[],
+  previousAliases: Record<string, string> = {},
+) {
+  const aliases = { ...previousAliases };
+  const reserved = new Set(equipment.map((e) => kbInventoryId(e.id)));
+  const claimed = new Set(
+    equipment.filter((e) => !/^SC-/i.test(e.id)).map((e) => e.id.toUpperCase()),
+  );
+  let next =
+    Math.max(
+      0,
+      ...equipment.map((e) => {
+        const digits = kbInventoryId(e.id).match(/^KB-(\d+)$/)?.[1];
+        return digits && Number.isSafeInteger(Number(digits))
+          ? Number(digits)
+          : 0;
+      }),
+    ) + 1;
+  const migrated = equipment.map((e) => {
+    if (!/^SC-/i.test(e.id)) return e;
+    let id = kbInventoryId(e.id);
+    if (claimed.has(id)) {
+      do {
+        id = `KB-${String(next++).padStart(4, "0")}`;
+      } while (reserved.has(id) || claimed.has(id));
+    }
+    claimed.add(id);
+    aliases[e.id.toUpperCase()] = id;
+    return { ...e, id };
+  });
+  return { equipment: migrated, aliases };
+}
 const names = [
   [
     "4-person dome tent",
@@ -233,7 +280,7 @@ const names = [
   ],
 ] as const;
 export const initialEquipment: Equipment[] = names.map((n, i) => ({
-  id: `SC-${String(i + 1).padStart(4, "0")}`,
+  id: `KB-${String(i + 1).padStart(4, "0")}`,
   name: n[0],
   category: n[1],
   section: n[2],

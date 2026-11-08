@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { initialEquipment, initialActivity } from "../lib/inventory";
 
 test("equipment survives a complete checkout, repair, QR, and packing-list lifecycle", async ({
   page,
@@ -39,7 +40,7 @@ test("equipment survives a complete checkout, repair, QR, and packing-list lifec
     .first()
     .click();
   await expect(
-    page.getByRole("dialog").getByText("SC-0025", { exact: true }).first(),
+    page.getByRole("dialog").getByText("KB-0025", { exact: true }).first(),
   ).toBeVisible();
   await page
     .getByRole("dialog")
@@ -112,7 +113,7 @@ test("equipment survives a complete checkout, repair, QR, and packing-list lifec
   await page.emulateMedia({ media: "print" });
   await expect(page.locator(".print-area")).toBeVisible();
   await expect(page.locator(".print-area tbody tr")).toHaveCount(1);
-  await expect(page.locator(".print-area")).toContainText("SC-0025");
+  await expect(page.locator(".print-area")).toContainText("KB-0025");
   await page.emulateMedia({ media: "screen" });
   await page
     .getByRole("button", { name: "Print QR labels", exact: true })
@@ -123,14 +124,14 @@ test("equipment survives a complete checkout, repair, QR, and packing-list lifec
     .click();
   await page
     .getByRole("textbox", { name: "Inventory number or QR link" })
-    .fill("http://localhost:3000/?item=SC-0025");
+    .fill("http://localhost:3000/?item=KB-0025");
   await page
     .getByRole("button", { name: "Find equipment", exact: true })
     .click();
   await expect(page.getByRole("dialog")).toContainText(
     "New pole fitted and inspected.",
   );
-  await page.goto("/?item=SC-0025");
+  await page.goto("/?item=KB-0025");
   await expect(page.getByRole("dialog")).toContainText("Test expedition tent");
   await expect(page.getByRole("dialog")).toContainText("Repair completed.");
   expect(errors).toEqual([]);
@@ -352,7 +353,7 @@ test("a conflicting numbered batch creates no partial inventory", async ({
   await form.getByRole("spinbutton", { name: "Number of items" }).fill("3");
   await form
     .getByRole("textbox", { name: "First inventory number" })
-    .fill("SC-0023");
+    .fill("KB-0023");
   await form
     .getByRole("spinbutton", { name: "Replacement cost (CAD)" })
     .fill("45");
@@ -360,7 +361,7 @@ test("a conflicting numbered batch creates no partial inventory", async ({
   await expect(form.getByRole("alert")).toContainText("already in use");
   await form
     .getByRole("textbox", { name: "First inventory number" })
-    .fill("SC-0025");
+    .fill("KB-0025");
   await form.getByRole("button", { name: "Add 3 items" }).click();
   await page
     .getByRole("button", { name: "Add equipment", exact: true })
@@ -388,4 +389,103 @@ test("a conflicting numbered batch creates no partial inventory", async ({
     "LED 5",
     "LED 6",
   ]);
+});
+
+test("saved SC inventory migrates to KB without losing records or older QR links", async ({
+  page,
+}) => {
+  const legacy = initialEquipment.map((e) => ({
+    ...e,
+    id: e.id.replace(/^KB-/, "SC-"),
+  }));
+  legacy[0] = {
+    ...legacy[0],
+    name: "Legacy tent",
+    status: "Checked out",
+    borrower: "Original Leader",
+    due: "2026-12-01",
+    notes: "Keep this repair history.",
+  };
+  // Existing KB-0001 must remain distinct from the older SC-0001 record.
+  const existingKB = { ...initialEquipment[0], name: "Existing KB tent" };
+  const data = {
+    version: 1,
+    equipment: [...legacy, existingKB],
+    activity: initialActivity,
+  };
+  await page.addInitScript((data) => {
+    if (!localStorage.getItem("scout-supply-v1"))
+      localStorage.setItem("scout-supply-v1", JSON.stringify(data));
+  }, data);
+  await page.goto("/?item=SC-0001");
+  const detail = page.getByRole("dialog");
+  await expect(detail).toContainText("Legacy tent");
+  await expect(detail).toContainText("KB-0025");
+  await expect(detail).toContainText("Original Leader");
+  await expect(detail).toContainText("Keep this repair history.");
+  await expect(detail.locator(".qr-detail > svg")).toBeVisible();
+  await page.reload();
+  await expect(detail).toContainText("Legacy tent");
+  await page.goto("/?item=KB-0001");
+  await expect(detail).toContainText("Existing KB tent");
+  const stored = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("scout-supply-v1")!),
+  );
+  expect(stored.equipment).toHaveLength(25);
+  expect(
+    stored.equipment.every((e: { id: string }) => !e.id.startsWith("SC-")),
+  ).toBe(true);
+  expect(new Set(stored.equipment.map((e: { id: string }) => e.id)).size).toBe(
+    25,
+  );
+  expect(stored.idAliases["SC-0001"]).toBe("KB-0025");
+  expect(stored.activity).toEqual(initialActivity);
+  await page.getByRole("button", { name: "Close equipment details" }).click();
+  await page
+    .getByRole("button", { name: "Add equipment", exact: true })
+    .click();
+  await expect(
+    page.getByRole("textbox", { name: "Inventory number", exact: true }),
+  ).toHaveValue("KB-0026");
+});
+
+test("restoring an older backup migrates IDs and accepts an older scanned QR link", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const legacy = {
+    version: 1,
+    equipment: [
+      {
+        ...initialEquipment[0],
+        id: "SC-0007",
+        name: "Backup lantern",
+        notes: "Original notes",
+      },
+    ],
+    activity: initialActivity,
+  };
+  page.once("dialog", (dialog) => dialog.accept());
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({
+      name: "old-backup.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(legacy)),
+    });
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Find equipment by QR or inventory number" })
+    .click();
+  await page
+    .getByRole("textbox", { name: "Inventory number or QR link" })
+    .fill("https://example.com/?item=SC-0007");
+  await page
+    .getByRole("button", { name: "Find equipment", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("Backup lantern");
+  await expect(page.getByRole("dialog")).toContainText("KB-0007");
+  await expect(page.getByRole("dialog")).toContainText("Original notes");
 });

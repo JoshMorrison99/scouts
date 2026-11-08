@@ -77,6 +77,9 @@ import {
   money,
   dateLabel,
   today,
+  kbInventoryId,
+  resolveInventoryId,
+  migrateInventoryNumbers,
   type Equipment,
   type Activity,
   type Status,
@@ -144,12 +147,24 @@ const categoryIcon: Record<string, typeof Tent> = {
   "Winter gear": Snowflake,
 };
 const storageKey = "scout-supply-v1";
-type StoredData = { version: 1; equipment: Equipment[]; activity: Activity[] };
+type StoredData = {
+  version: 1;
+  equipment: Equipment[];
+  activity: Activity[];
+  idAliases?: Record<string, string>;
+};
 function isStoredData(value: unknown): value is StoredData {
   if (!value || typeof value !== "object") return false;
   const v = value as StoredData;
   return (
     v.version === 1 &&
+    (v.idAliases === undefined ||
+      (v.idAliases !== null &&
+        typeof v.idAliases === "object" &&
+        !Array.isArray(v.idAliases) &&
+        Object.entries(v.idAliases).every(
+          ([key, value]) => /^SC-/i.test(key) && typeof value === "string",
+        ))) &&
     Array.isArray(v.equipment) &&
     Array.isArray(v.activity) &&
     v.equipment.every(
@@ -229,6 +244,7 @@ function FieldSelect({
 
 export default function InventoryApp() {
   const [equipment, setEquipment] = useState<Equipment[]>(initialEquipment);
+  const [idAliases, setIdAliases] = useState<Record<string, string>>({});
   const [activity, setActivity] = useState<Activity[]>(initialActivity);
   const [ready, setReady] = useState(false),
     [storageError, setStorageError] = useState(false);
@@ -265,14 +281,21 @@ export default function InventoryApp() {
   const [equipmentName, setEquipmentName] = useState("");
   const [formError, setFormError] = useState("");
   const [bulkIds, setBulkIds] = useState<string[]>([]);
-  const detail = equipment.find((e) => e.id === detailId);
+  const detail = equipment.find(
+    (e) => e.id === (detailId ? resolveInventoryId(detailId, idAliases) : null),
+  );
   useEffect(() => {
     try {
       const raw = localStorage.getItem(storageKey);
       if (raw) {
         const data: unknown = JSON.parse(raw);
         if (!isStoredData(data)) throw new Error("Invalid saved data");
-        setEquipment(data.equipment);
+        const migrated = migrateInventoryNumbers(
+          data.equipment,
+          data.idAliases,
+        );
+        setEquipment(migrated.equipment);
+        setIdAliases(migrated.aliases);
         setActivity(data.activity);
       }
     } catch {
@@ -285,12 +308,12 @@ export default function InventoryApp() {
     try {
       localStorage.setItem(
         storageKey,
-        JSON.stringify({ version: 1, equipment, activity }),
+        JSON.stringify({ version: 1, equipment, activity, idAliases }),
       );
     } catch {
       setStorageError(true);
     }
-  }, [equipment, activity, ready, storageError]);
+  }, [equipment, activity, idAliases, ready, storageError]);
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("item");
     if (id) setDetailId(id);
@@ -435,7 +458,7 @@ export default function InventoryApp() {
   }
   function exportData() {
     const blob = new Blob(
-      [JSON.stringify({ version: 1, equipment, activity }, null, 2)],
+      [JSON.stringify({ version: 1, equipment, activity, idAliases }, null, 2)],
       { type: "application/json" },
     );
     const a = document.createElement("a");
@@ -450,7 +473,7 @@ export default function InventoryApp() {
     const form = new FormData(event.currentTarget);
     setFormError("");
     const existing = equipment.find((e) => e.id === editId);
-    const id = String(form.get("id")).trim().toUpperCase();
+    const id = kbInventoryId(String(form.get("id")));
     if (equipment.some((e) => e.id === id && e.id !== editId)) {
       setFormError("That inventory number is already in use.");
       return;
@@ -492,7 +515,7 @@ export default function InventoryApp() {
     const idParts = id.match(/^(.*?)(\d+)$/);
     if (count > 1 && !idParts) {
       setFormError(
-        "For multiple items, the first inventory number must end in digits (for example SC-0025).",
+        "For multiple items, the first inventory number must end in digits (for example KB-0025).",
       );
       return;
     }
@@ -602,7 +625,7 @@ export default function InventoryApp() {
     setToast(`${item.name} ${isOut ? "checked out" : "checked in"}`);
   }
   const editing = equipment.find((e) => e.id === editId);
-  const nextId = `SC-${String(Math.max(0, ...equipment.map((e) => Number(e.id.replace("SC-", "")) || 0)) + 1).padStart(4, "0")}`;
+  const nextId = `KB-${String(Math.max(0, ...equipment.map((e) => Number(e.id.match(/^KB-(\d+)$/)?.[1]) || 0)) + 1).padStart(4, "0")}`;
 
   return (
     <ThemeProvider theme={theme}>
@@ -2145,7 +2168,9 @@ export default function InventoryApp() {
               const u = new URL(scanValue);
               id = (u.searchParams.get("item") || "").toUpperCase();
             } catch {}
-            const found = equipment.find((item) => item.id === id);
+            const found = equipment.find(
+              (item) => item.id === resolveInventoryId(id, idAliases),
+            );
             if (found) {
               setDialog(null);
               setDetailId(found.id);
@@ -2168,7 +2193,7 @@ export default function InventoryApp() {
               required
               fullWidth
               label="Inventory number or QR link"
-              placeholder="SC-0001"
+              placeholder="KB-0001"
               value={scanValue}
               onChange={(e) => setScanValue(e.target.value)}
             />
@@ -2282,7 +2307,12 @@ export default function InventoryApp() {
                           )
                         )
                           return;
-                        setEquipment(data.equipment);
+                        const migrated = migrateInventoryNumbers(
+                          data.equipment,
+                          data.idAliases,
+                        );
+                        setEquipment(migrated.equipment);
+                        setIdAliases(migrated.aliases);
                         setActivity(data.activity);
                         setStorageError(false);
                         setSelected([]);
