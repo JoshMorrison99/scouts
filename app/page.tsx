@@ -1,4 +1,9 @@
 import InventoryApp from "@/components/InventoryApp";
+import WorkspaceProvider from "@/components/WorkspaceProvider";
 export default function Page() {
-  return <InventoryApp />;
+  return (
+    <WorkspaceProvider>
+      <InventoryApp />
+    </WorkspaceProvider>
+  );
 }

@@ -70,8 +70,6 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import {
-  initialEquipment,
-  initialActivity,
   sections,
   tags,
   money,
@@ -79,12 +77,13 @@ import {
   today,
   kbInventoryId,
   resolveInventoryId,
-  migrateInventoryNumbers,
   type Equipment,
   type Activity,
   type Status,
 } from "@/lib/inventory";
 import CampIllustration from "./CampIllustration";
+import { useWorkspace } from "./WorkspaceProvider";
+import AdminPanel from "./AdminPanel";
 
 const theme = createTheme({
   palette: {
@@ -146,53 +145,6 @@ const categoryIcon: Record<string, typeof Tent> = {
   Furniture: Armchair,
   "Winter gear": Snowflake,
 };
-const storageKey = "scout-supply-v1";
-type StoredData = {
-  version: 1;
-  equipment: Equipment[];
-  activity: Activity[];
-  idAliases?: Record<string, string>;
-};
-function isStoredData(value: unknown): value is StoredData {
-  if (!value || typeof value !== "object") return false;
-  const v = value as StoredData;
-  return (
-    v.version === 1 &&
-    (v.idAliases === undefined ||
-      (v.idAliases !== null &&
-        typeof v.idAliases === "object" &&
-        !Array.isArray(v.idAliases) &&
-        Object.entries(v.idAliases).every(
-          ([key, value]) => /^SC-/i.test(key) && typeof value === "string",
-        ))) &&
-    Array.isArray(v.equipment) &&
-    Array.isArray(v.activity) &&
-    v.equipment.every(
-      (e) =>
-        typeof e.id === "string" &&
-        typeof e.name === "string" &&
-        typeof e.section === "string" &&
-        typeof e.category === "string" &&
-        typeof e.description === "string" &&
-        typeof e.notes === "string" &&
-        typeof e.checked === "string" &&
-        typeof e.purchased === "string" &&
-        Number.isFinite(e.cost) &&
-        statusOptions.includes(e.status) &&
-        Array.isArray(e.tags) &&
-        e.tags.every((t) => typeof t === "string"),
-    ) &&
-    new Set(v.equipment.map((e) => e.id)).size === v.equipment.length &&
-    v.activity.every(
-      (a) =>
-        typeof a.id === "string" &&
-        typeof a.item === "string" &&
-        typeof a.action === "string" &&
-        typeof a.person === "string" &&
-        typeof a.date === "string",
-    )
-  );
-}
 function StatusBadge({ status }: { status: Status }) {
   return (
     <span
@@ -243,11 +195,18 @@ function FieldSelect({
 }
 
 export default function InventoryApp() {
-  const [equipment, setEquipment] = useState<Equipment[]>(initialEquipment);
-  const [idAliases, setIdAliases] = useState<Record<string, string>>({});
-  const [activity, setActivity] = useState<Activity[]>(initialActivity);
-  const [ready, setReady] = useState(false),
-    [storageError, setStorageError] = useState(false);
+  const {
+    equipment,
+    activity,
+    idAliases,
+    profile,
+    busy,
+    error,
+    refresh,
+    mutate,
+    signOut,
+  } = useWorkspace();
+  const isAdmin = profile.role === "admin";
   const [view, setView] = useState("Dashboard"),
     [mobileNav, setMobileNav] = useState(false);
   const [query, setQuery] = useState(""),
@@ -284,36 +243,6 @@ export default function InventoryApp() {
   const detail = equipment.find(
     (e) => e.id === (detailId ? resolveInventoryId(detailId, idAliases) : null),
   );
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const data: unknown = JSON.parse(raw);
-        if (!isStoredData(data)) throw new Error("Invalid saved data");
-        const migrated = migrateInventoryNumbers(
-          data.equipment,
-          data.idAliases,
-        );
-        setEquipment(migrated.equipment);
-        setIdAliases(migrated.aliases);
-        setActivity(data.activity);
-      }
-    } catch {
-      setStorageError(true);
-    }
-    setReady(true);
-  }, []);
-  useEffect(() => {
-    if (!ready || storageError) return;
-    try {
-      localStorage.setItem(
-        storageKey,
-        JSON.stringify({ version: 1, equipment, activity, idAliases }),
-      );
-    } catch {
-      setStorageError(true);
-    }
-  }, [equipment, activity, idAliases, ready, storageError]);
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("item");
     if (id) setDetailId(id);
@@ -369,20 +298,6 @@ export default function InventoryApp() {
     setPage(0);
     setMobileNav(false);
   }
-  function log(item: string, action: string, person = "Equipment team") {
-    setActivity((a) =>
-      [
-        {
-          id: crypto.randomUUID(),
-          item,
-          action,
-          person,
-          date: new Date().toISOString(),
-        },
-        ...a,
-      ].slice(0, 100),
-    );
-  }
   function startTransaction(type: "checkout" | "checkin", id = "") {
     setTransactionId(id);
     setDialog(type);
@@ -398,7 +313,7 @@ export default function InventoryApp() {
     setFormError("");
     setDialog("bulk-checkout");
   }
-  function saveBulkCheckout(event: FormEvent<HTMLFormElement>) {
+  async function saveBulkCheckout(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const person = String(form.get("person") || "").trim();
@@ -419,35 +334,10 @@ export default function InventoryApp() {
       setFormError("Enter a borrower and a return date of today or later.");
       return;
     }
-    const date = new Date().toISOString();
-    const idSet = new Set(bulkIds);
-    setEquipment((old) =>
-      old.map((e) =>
-        idSet.has(e.id)
-          ? {
-              ...e,
-              status: "Checked out",
-              borrower: person,
-              due,
-              notes: comment
-                ? `${e.notes ? e.notes + "\n\n" : ""}${today()} · ${person}: ${comment}`
-                : e.notes,
-            }
-          : e,
-      ),
-    );
-    setActivity((old) =>
-      [
-        ...items.map((e) => ({
-          id: crypto.randomUUID(),
-          item: e.name,
-          action: "Checked out",
-          person,
-          date,
-        })),
-        ...old,
-      ].slice(0, 100),
-    );
+    if (
+      !(await mutate("checkout", { ids: bulkIds, person, due, notes: comment }))
+    )
+      return;
     setBulkIds([]);
     setDialog(null);
     setToast(`${items.length} items checked out to ${person}`);
@@ -468,7 +358,7 @@ export default function InventoryApp() {
     URL.revokeObjectURL(a.href);
     setToast("Inventory backup downloaded");
   }
-  function saveEquipment(event: FormEvent<HTMLFormElement>) {
+  async function saveEquipment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setFormError("");
@@ -542,25 +432,14 @@ export default function InventoryApp() {
       );
       return;
     }
-    setEquipment((old) =>
-      editId
-        ? old.map((e) => (e.id === editId ? item : e))
-        : [...newItems, ...old],
-    );
-    if (editId) log(item.name, "Equipment updated");
-    else
-      setActivity((old) =>
-        [
-          ...newItems.map((e) => ({
-            id: crypto.randomUUID(),
-            item: e.name,
-            action: "Equipment added",
-            person: "Equipment team",
-            date: new Date().toISOString(),
-          })),
-          ...old,
-        ].slice(0, 100),
-      );
+    if (
+      !(await mutate("save_equipment", {
+        items: newItems,
+        editId,
+        expectedRevision: existing?.revision ?? null,
+      }))
+    )
+      return;
     setDialog(null);
     setEditId(null);
     setToast(
@@ -569,7 +448,7 @@ export default function InventoryApp() {
         : `${count} ${count === 1 ? "item" : "items"} added to inventory`,
     );
   }
-  function saveTransaction(event: FormEvent<HTMLFormElement>) {
+  async function saveTransaction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const id = String(form.get("item"));
@@ -592,35 +471,16 @@ export default function InventoryApp() {
       setToast("Please describe the repair needed.");
       return;
     }
-    setEquipment((old) =>
-      old.map((e) =>
-        e.id === id
-          ? {
-              ...e,
-              status: isOut
-                ? "Checked out"
-                : repair
-                  ? "Needs repair"
-                  : "Available",
-              borrower: isOut ? person : undefined,
-              due: isOut ? String(form.get("due")) : undefined,
-              checked: isOut ? e.checked : today(),
-              notes: comment
-                ? `${e.notes ? e.notes + "\n\n" : ""}${today()} · ${person}: ${comment}`
-                : e.notes,
-            }
-          : e,
-      ),
-    );
-    log(
-      item.name,
-      isOut
-        ? "Checked out"
-        : repair
-          ? "Returned · repair needed"
-          : "Checked in",
-      person,
-    );
+    if (
+      !(await mutate(isOut ? "checkout" : "checkin", {
+        ids: [id],
+        person,
+        notes: comment,
+        due: String(form.get("due") || ""),
+        repair,
+      }))
+    )
+      return;
     setDialog(null);
     setToast(`${item.name} ${isOut ? "checked out" : "checked in"}`);
   }
@@ -700,10 +560,17 @@ export default function InventoryApp() {
               <ArrowUpRight size={14} className="push-right" />
             </button>
             <div className="profile">
-              <div className="avatar">SL</div>
+              <div className="avatar">
+                {profile.name
+                  .split(" ")
+                  .map((n) => n[0])
+                  .slice(0, 2)
+                  .join("")
+                  .toUpperCase()}
+              </div>
               <div>
-                <strong>Scout Leader</strong>
-                <small>Equipment team</small>
+                <strong>{profile.name}</strong>
+                <small>{isAdmin ? "Administrator" : "Group member"}</small>
               </div>
               <span className="online-dot" />
             </div>
@@ -725,7 +592,7 @@ export default function InventoryApp() {
             </div>
             <div className="topbar-right">
               <span className="local-status">
-                <i /> Local workspace
+                <i /> Shared inventory
               </span>
               <span className="topbar-divider" />
               <Tooltip title="Recent activity">
@@ -737,15 +604,42 @@ export default function InventoryApp() {
                   <span className="bell-dot" />
                 </IconButton>
               </Tooltip>
-              <div className="avatar top-avatar">SL</div>
+              <Tooltip title="Sign out">
+                <IconButton
+                  aria-label="Sign out"
+                  onClick={() => void signOut()}
+                >
+                  <LogOut size={18} />
+                </IconButton>
+              </Tooltip>
+              <Tooltip title="Refresh shared inventory">
+                <IconButton
+                  aria-label="Refresh shared inventory"
+                  disabled={busy}
+                  onClick={() => void refresh()}
+                >
+                  <ArrowLeftRight size={18} />
+                </IconButton>
+              </Tooltip>
             </div>
           </header>
           <main>
-            {storageError ? (
-              <Alert severity="warning" sx={{ mb: 2 }}>
-                Browser storage is unavailable or the saved data could not be
-                read. Changes are currently in memory. Download a backup in
-                Settings to keep your work.
+            {error ? (
+              <Alert
+                severity="error"
+                sx={{ mb: 2 }}
+                action={
+                  <Button color="inherit" onClick={() => void refresh()}>
+                    Refresh
+                  </Button>
+                }
+              >
+                {error}
+              </Alert>
+            ) : null}
+            {busy ? (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                Saving to shared inventory…
               </Alert>
             ) : null}
             <div className="page-heading">
@@ -771,6 +665,7 @@ export default function InventoryApp() {
                 </p>
               </div>
               <Button
+                disabled={!isAdmin || busy}
                 variant="contained"
                 startIcon={<Plus size={17} />}
                 onClick={() => {
@@ -1552,6 +1447,11 @@ export default function InventoryApp() {
             </IconButton>
           </DialogTitle>
           <DialogContent>
+            {error ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {error}
+              </Alert>
+            ) : null}
             <p className="dialog-intro">
               {editId
                 ? "Update this individual piece of equipment."
@@ -1742,7 +1642,7 @@ export default function InventoryApp() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setDialog(null)}>Cancel</Button>
-            <Button type="submit" variant="contained">
+            <Button type="submit" variant="contained" disabled={busy}>
               {editId
                 ? "Save changes"
                 : quantity > 1
@@ -1775,6 +1675,11 @@ export default function InventoryApp() {
         {detail ? (
           <>
             <DialogContent>
+              {error ? (
+                <Alert severity="error" sx={{ mb: 2 }}>
+                  {error}
+                </Alert>
+              ) : null}
               <div className="detail-heading">
                 <GearIcon category={detail.category} />
                 <div>
@@ -1858,22 +1763,18 @@ export default function InventoryApp() {
                 </p>
               </div>
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   if (!note.trim()) return;
-                  setEquipment((old) =>
-                    old.map((item) =>
-                      item.id === detail.id
-                        ? {
-                            ...item,
-                            notes: `${item.notes ? item.notes + "\n\n" : ""}${today()} · Equipment team: ${note.trim()}`,
-                          }
-                        : item,
-                    ),
-                  );
-                  log(detail.name, "Comment added");
-                  setNote("");
-                  setToast("Comment saved");
+                  if (
+                    await mutate("comment", {
+                      ids: [detail.id],
+                      notes: note.trim(),
+                    })
+                  ) {
+                    setNote("");
+                    setToast("Comment saved");
+                  }
                 }}
               >
                 <TextField
@@ -1884,20 +1785,20 @@ export default function InventoryApp() {
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                 />
-                <Button type="submit" size="small" disabled={!note.trim()}>
+                <Button
+                  type="submit"
+                  size="small"
+                  disabled={busy || !note.trim()}
+                >
                   Save comment
                 </Button>
               </form>
               <button
                 className="inventory-check-button"
-                onClick={() => {
-                  setEquipment((old) =>
-                    old.map((e) =>
-                      e.id === detail.id ? { ...e, checked: today() } : e,
-                    ),
-                  );
-                  log(detail.name, "Inventory checked");
-                  setToast("Inventory check recorded for today");
+                disabled={busy}
+                onClick={async () => {
+                  if (await mutate("inventory_check", { ids: [detail.id] }))
+                    setToast("Inventory check recorded for today");
                 }}
               >
                 <CheckCheck size={16} /> Mark inventory checked today
@@ -1905,6 +1806,7 @@ export default function InventoryApp() {
             </DialogContent>
             <DialogActions className="detail-actions">
               <Button
+                disabled={!isAdmin || busy}
                 onClick={() => {
                   setEditId(detail.id);
                   setFormError("");
@@ -1914,24 +1816,13 @@ export default function InventoryApp() {
               >
                 Edit equipment
               </Button>
-              {detail.status === "Needs repair" ? (
+              {detail.status === "Needs repair" && isAdmin ? (
                 <Button
                   variant="contained"
-                  onClick={() => {
-                    setEquipment((old) =>
-                      old.map((e) =>
-                        e.id === detail.id
-                          ? {
-                              ...e,
-                              status: "Available",
-                              checked: today(),
-                              notes: `${e.notes}\n\n${today()} · Equipment team: Repair completed.`,
-                            }
-                          : e,
-                      ),
-                    );
-                    log(detail.name, "Repair completed");
-                    setToast("Repair completed. Equipment is available.");
+                  disabled={busy}
+                  onClick={async () => {
+                    if (await mutate("repair", { ids: [detail.id] }))
+                      setToast("Repair completed. Equipment is available.");
                   }}
                   startIcon={<Check size={16} />}
                 >
@@ -1976,6 +1867,11 @@ export default function InventoryApp() {
             </IconButton>
           </DialogTitle>
           <DialogContent>
+            {error ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {error}
+              </Alert>
+            ) : null}
             <p className="dialog-intro">
               Review the exact pieces going on this trip. The borrower, return
               date, and trip notes will be recorded on every item.
@@ -2037,7 +1933,7 @@ export default function InventoryApp() {
             <Button
               variant="contained"
               type="submit"
-              disabled={!bulkItems.length || bulkBlocked.length > 0}
+              disabled={busy || !bulkItems.length || bulkBlocked.length > 0}
             >
               Confirm check out {bulkItems.length}{" "}
               {bulkItems.length === 1 ? "item" : "items"}
@@ -2066,6 +1962,11 @@ export default function InventoryApp() {
             </IconButton>
           </DialogTitle>
           <DialogContent>
+            {error ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {error}
+              </Alert>
+            ) : null}
             <p className="dialog-intro">
               {dialog === "checkout"
                 ? "Good adventures start with ready gear. Let’s record who’s taking it out."
@@ -2147,7 +2048,11 @@ export default function InventoryApp() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setDialog(null)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={!transactionId}>
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={busy || !transactionId}
+            >
               {dialog === "checkout" ? "Confirm check out" : "Confirm check in"}
             </Button>
           </DialogActions>
@@ -2183,6 +2088,11 @@ export default function InventoryApp() {
         >
           <DialogTitle>Find your equipment</DialogTitle>
           <DialogContent>
+            {error ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {error}
+              </Alert>
+            ) : null}
             <p className="dialog-intro">
               Enter an inventory number, or paste the link from a scanned QR
               label. You can also scan labels with your phone’s camera to open
@@ -2236,6 +2146,11 @@ export default function InventoryApp() {
           </IconButton>
         </DialogTitle>
         <DialogContent>
+          {error ? (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              {error}
+            </Alert>
+          ) : null}
           {dialog === "help" ? (
             <div className="help-content">
               <h3>Keep your gear adventure-ready</h3>
@@ -2259,8 +2174,9 @@ export default function InventoryApp() {
                 of QR labels.
               </p>
               <Alert severity="info">
-                This workspace saves to this browser. Use Settings to download a
-                backup or move your inventory to another browser.
+                This is a shared group workspace. Approved members can check
+                equipment in and out; administrators manage equipment and user
+                access.
               </Alert>
             </div>
           ) : dialog === "settings" ? (
@@ -2269,64 +2185,33 @@ export default function InventoryApp() {
               <p>
                 Inventory currency: Canadian dollars (CAD)
                 <br />
-                Storage: this browser on this device
+                Storage: shared Supabase database
+                <br />
+                Signed in as: {profile.email}
+                <br />
+                Role: {profile.role}
               </p>
               <Alert severity="info" sx={{ mb: 3 }}>
-                This version is a local workspace. Inventory is not synchronized
-                between devices or leaders.
+                Equipment and checkout changes are shared across devices.
+                Inventory refreshes every 30 seconds and when you return to this
+                tab.
               </Alert>
               <Button
                 variant="outlined"
                 startIcon={<Download size={16} />}
                 onClick={exportData}
               >
-                Download inventory backup
+                Download inventory snapshot
               </Button>
-              <div className="import-area">
-                <strong>Restore a backup</strong>
+              {isAdmin ? (
+                <AdminPanel />
+              ) : (
                 <p>
-                  Restoring replaces this browser’s equipment and activity with
-                  the contents of your backup.
+                  Administrators manage equipment records, repairs, imports, and
+                  member access. Members can check equipment in and out, add
+                  comments, and record inventory checks.
                 </p>
-                <Button component="label" variant="outlined">
-                  Choose backup file
-                  <input
-                    type="file"
-                    hidden
-                    accept="application/json"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      try {
-                        const data: unknown = JSON.parse(await file.text());
-                        if (!isStoredData(data))
-                          throw new Error("Invalid backup");
-                        if (
-                          !window.confirm(
-                            `Replace this workspace with ${data.equipment.length} items from ${file.name}?`,
-                          )
-                        )
-                          return;
-                        const migrated = migrateInventoryNumbers(
-                          data.equipment,
-                          data.idAliases,
-                        );
-                        setEquipment(migrated.equipment);
-                        setIdAliases(migrated.aliases);
-                        setActivity(data.activity);
-                        setStorageError(false);
-                        setSelected([]);
-                        setToast("Inventory restored successfully");
-                      } catch {
-                        setToast(
-                          "This file is not a valid Scout Supply backup.",
-                        );
-                      }
-                      e.target.value = "";
-                    }}
-                  />
-                </Button>
-              </div>
+              )}
             </div>
           ) : (
             <div className="notification-list">
