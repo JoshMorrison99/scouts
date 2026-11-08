@@ -250,6 +250,7 @@ export default function InventoryApp() {
     | "help"
     | "settings"
     | "notifications"
+    | "bulk-checkout"
     | null
   >(null);
   const [detailId, setDetailId] = useState<string | null>(null),
@@ -259,6 +260,11 @@ export default function InventoryApp() {
     [note, setNote] = useState(""),
     [toast, setToast] = useState("");
   const [printMode, setPrintMode] = useState<"list" | "labels">("list");
+  const [quantity, setQuantity] = useState(1);
+  const [firstUnitNumber, setFirstUnitNumber] = useState(1);
+  const [equipmentName, setEquipmentName] = useState("");
+  const [formError, setFormError] = useState("");
+  const [bulkIds, setBulkIds] = useState<string[]>([]);
   const detail = equipment.find((e) => e.id === detailId);
   useEffect(() => {
     try {
@@ -316,8 +322,18 @@ export default function InventoryApp() {
     Math.max(0, Math.ceil(filtered.length / pageSize) - 1),
   );
   const printItems = selected.length
-    ? filtered.filter((e) => selected.includes(e.id))
+    ? equipment.filter((e) => selected.includes(e.id))
     : filtered;
+  const selectedItems = equipment.filter((e) => selected.includes(e.id));
+  const selectedAvailable = selectedItems.filter(
+    (e) => e.status === "Available",
+  );
+  const bulkItems = equipment.filter((e) => bulkIds.includes(e.id));
+  const bulkBlocked = bulkItems.filter((e) => e.status !== "Available");
+  const selectableItems =
+    view === "Packing lists"
+      ? filtered.filter((e) => e.status === "Available")
+      : filtered;
   const replacementValue = equipment.reduce((sum, e) => sum + e.cost, 0);
   function navigate(next: string) {
     setView(next);
@@ -349,6 +365,70 @@ export default function InventoryApp() {
     setDialog(type);
     setDetailId(null);
   }
+  function startBulkCheckout() {
+    if (
+      !selectedItems.length ||
+      selectedAvailable.length !== selectedItems.length
+    )
+      return;
+    setBulkIds(selectedItems.map((e) => e.id));
+    setFormError("");
+    setDialog("bulk-checkout");
+  }
+  function saveBulkCheckout(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const person = String(form.get("person") || "").trim();
+    const due = String(form.get("due") || "");
+    const comment = String(form.get("notes") || "").trim();
+    const items = equipment.filter((e) => bulkIds.includes(e.id));
+    if (
+      !items.length ||
+      items.length !== bulkIds.length ||
+      items.some((e) => e.status !== "Available")
+    ) {
+      setFormError(
+        "One or more selected items are no longer available. Nothing was checked out. Close this form and review your selection.",
+      );
+      return;
+    }
+    if (!person || due < today()) {
+      setFormError("Enter a borrower and a return date of today or later.");
+      return;
+    }
+    const date = new Date().toISOString();
+    const idSet = new Set(bulkIds);
+    setEquipment((old) =>
+      old.map((e) =>
+        idSet.has(e.id)
+          ? {
+              ...e,
+              status: "Checked out",
+              borrower: person,
+              due,
+              notes: comment
+                ? `${e.notes ? e.notes + "\n\n" : ""}${today()} · ${person}: ${comment}`
+                : e.notes,
+            }
+          : e,
+      ),
+    );
+    setActivity((old) =>
+      [
+        ...items.map((e) => ({
+          id: crypto.randomUUID(),
+          item: e.name,
+          action: "Checked out",
+          person,
+          date,
+        })),
+        ...old,
+      ].slice(0, 100),
+    );
+    setBulkIds([]);
+    setDialog(null);
+    setToast(`${items.length} items checked out to ${person}`);
+  }
   function print(type: "list" | "labels") {
     setPrintMode(type);
     window.setTimeout(() => window.print(), 100);
@@ -368,10 +448,11 @@ export default function InventoryApp() {
   function saveEquipment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    setFormError("");
     const existing = equipment.find((e) => e.id === editId);
     const id = String(form.get("id")).trim().toUpperCase();
     if (equipment.some((e) => e.id === id && e.id !== editId)) {
-      setToast("That inventory number is already in use.");
+      setFormError("That inventory number is already in use.");
       return;
     }
     const item: Equipment = {
@@ -394,13 +475,76 @@ export default function InventoryApp() {
     };
     if (!item.name || !id || !Number.isFinite(item.cost) || item.cost < 0)
       return;
-    setEquipment((old) =>
-      editId ? old.map((e) => (e.id === editId ? item : e)) : [item, ...old],
+    const count = editId ? 1 : quantity;
+    if (
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > 100 ||
+      (!editId &&
+        count > 1 &&
+        (!Number.isInteger(firstUnitNumber) || firstUnitNumber < 1))
+    ) {
+      setFormError(
+        "Use a whole quantity from 1 to 100 and a positive first item number.",
+      );
+      return;
+    }
+    const idParts = id.match(/^(.*?)(\d+)$/);
+    if (count > 1 && !idParts) {
+      setFormError(
+        "For multiple items, the first inventory number must end in digits (for example SC-0025).",
+      );
+      return;
+    }
+    const newItems = Array.from({ length: count }, (_, i): Equipment => ({
+      ...item,
+      id:
+        count > 1 && idParts
+          ? `${idParts[1]}${String(Number(idParts[2]) + i).padStart(idParts[2].length, "0")}`
+          : id,
+      name: count > 1 ? `${item.name} ${firstUnitNumber + i}` : item.name,
+      tags: [...item.tags],
+    }));
+    const conflict = newItems.find((unit) =>
+      equipment.some(
+        (e) =>
+          e.id !== editId &&
+          (e.id.toUpperCase() === unit.id.toUpperCase() ||
+            e.name.toLowerCase() === unit.name.toLowerCase()),
+      ),
     );
-    log(item.name, editId ? "Equipment updated" : "Equipment added");
+    if (conflict) {
+      setFormError(
+        `“${conflict.name}” or inventory number ${conflict.id} is already in use. Choose a different name, first item number, or inventory number.`,
+      );
+      return;
+    }
+    setEquipment((old) =>
+      editId
+        ? old.map((e) => (e.id === editId ? item : e))
+        : [...newItems, ...old],
+    );
+    if (editId) log(item.name, "Equipment updated");
+    else
+      setActivity((old) =>
+        [
+          ...newItems.map((e) => ({
+            id: crypto.randomUUID(),
+            item: e.name,
+            action: "Equipment added",
+            person: "Equipment team",
+            date: new Date().toISOString(),
+          })),
+          ...old,
+        ].slice(0, 100),
+      );
     setDialog(null);
     setEditId(null);
-    setToast(editId ? "Equipment updated" : "Equipment added to inventory");
+    setToast(
+      editId
+        ? "Equipment updated"
+        : `${count} ${count === 1 ? "item" : "items"} added to inventory`,
+    );
   }
   function saveTransaction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -608,6 +752,10 @@ export default function InventoryApp() {
                 startIcon={<Plus size={17} />}
                 onClick={() => {
                   setEditId(null);
+                  setQuantity(1);
+                  setFirstUnitNumber(1);
+                  setEquipmentName("");
+                  setFormError("");
                   setDialog("equipment");
                 }}
               >
@@ -877,6 +1025,11 @@ export default function InventoryApp() {
                         <strong>Pack for your adventure</strong>
                         <small>Items must match all selected tags</small>
                       </div>
+                      <p className="packing-instructions">
+                        Set your tags, tick the individual items you need, then
+                        check them out together. Each numbered item has its own
+                        inventory record and QR label.
+                      </p>
                       <div className="tag-buttons">
                         {tags.map((t) => (
                           <button
@@ -900,6 +1053,46 @@ export default function InventoryApp() {
                             {t}
                           </button>
                         ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {view === "Packing lists" ? (
+                    <div className="packing-selection" aria-live="polite">
+                      <div>
+                        <strong>
+                          {selectedItems.length}{" "}
+                          {selectedItems.length === 1 ? "item" : "items"}{" "}
+                          selected
+                        </strong>
+                        <small>
+                          {selectedItems.length &&
+                          selectedItems.every((e) => e.status === "Checked out")
+                            ? "Checked out. Print your selected list, or clear the selection to start another."
+                            : selectedItems.length
+                              ? "One borrower and return date for the whole selection."
+                              : "Choose available items below, such as Tent 1, Tent 2, and LED 1."}
+                        </small>
+                      </div>
+                      <div className="packing-selection-actions">
+                        {selectedItems.length ? (
+                          <Button size="small" onClick={() => setSelected([])}>
+                            Clear selection
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="contained"
+                          startIcon={<LogOut size={16} />}
+                          disabled={
+                            !selectedItems.length ||
+                            selectedAvailable.length !== selectedItems.length
+                          }
+                          onClick={startBulkCheckout}
+                        >
+                          Check out selected
+                          {selectedItems.length
+                            ? ` (${selectedItems.length})`
+                            : ""}
+                        </Button>
                       </div>
                     </div>
                   ) : null}
@@ -1035,22 +1228,36 @@ export default function InventoryApp() {
                           <th className="checkbox-cell">
                             <Checkbox
                               size="small"
-                              inputProps={{
-                                "aria-label": "Select all filtered equipment",
-                              }}
                               checked={
-                                filtered.length > 0 &&
-                                filtered.every((e) => selected.includes(e.id))
+                                selectableItems.length > 0 &&
+                                selectableItems.every((e) =>
+                                  selected.includes(e.id),
+                                )
                               }
                               indeterminate={
-                                filtered.some((e) => selected.includes(e.id)) &&
-                                !filtered.every((e) => selected.includes(e.id))
+                                selectableItems.some((e) =>
+                                  selected.includes(e.id),
+                                ) &&
+                                !selectableItems.every((e) =>
+                                  selected.includes(e.id),
+                                )
                               }
                               onChange={(_, checked) =>
                                 setSelected(
-                                  checked ? filtered.map((e) => e.id) : [],
+                                  checked
+                                    ? selectableItems.map((e) => e.id)
+                                    : [],
                                 )
                               }
+                              disabled={!selectableItems.length}
+                              slotProps={{
+                                input: {
+                                  "aria-label":
+                                    view === "Packing lists"
+                                      ? "Select all available filtered equipment"
+                                      : "Select all filtered equipment",
+                                },
+                              }}
                             />
                           </th>
                           <th>Equipment</th>
@@ -1074,6 +1281,10 @@ export default function InventoryApp() {
                                     "aria-label": `Select ${e.name}`,
                                   }}
                                   checked={selected.includes(e.id)}
+                                  disabled={
+                                    view === "Packing lists" &&
+                                    e.status !== "Available"
+                                  }
                                   onChange={(_, checked) =>
                                     setSelected((old) =>
                                       checked
@@ -1319,21 +1530,72 @@ export default function InventoryApp() {
           </DialogTitle>
           <DialogContent>
             <p className="dialog-intro">
-              One record for every piece of gear. An inventory number and QR
-              code keep it easy to find.
+              {editId
+                ? "Update this individual piece of equipment."
+                : "Add one item, or create several numbered items of the same type. Every item gets its own inventory number, status, and QR code."}
             </p>
+            {formError ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {formError}
+              </Alert>
+            ) : null}
             <div className="form-grid">
               <TextField
                 name="name"
                 label="Equipment name"
                 required
                 defaultValue={editing?.name || ""}
+                onChange={(e) => setEquipmentName(e.target.value)}
                 className="span-2"
                 inputProps={{ maxLength: 120 }}
               />
+              {!editId ? (
+                <>
+                  <TextField
+                    label="Number of items"
+                    type="number"
+                    required
+                    value={quantity}
+                    onChange={(e) => setQuantity(Number(e.target.value))}
+                    inputProps={{ min: 1, max: 100, step: 1 }}
+                    helperText="Each physical item is tracked separately."
+                  />
+                  <TextField
+                    label="First item number"
+                    type="number"
+                    required={quantity > 1}
+                    disabled={quantity <= 1}
+                    value={firstUnitNumber}
+                    onChange={(e) => setFirstUnitNumber(Number(e.target.value))}
+                    inputProps={{ min: 1, step: 1 }}
+                    helperText="Continue numbering an existing collection."
+                  />
+                  {quantity > 1 ? (
+                    <div className="unit-preview span-2">
+                      <strong>Items to create</strong>
+                      <p>
+                        {equipmentName.trim() || "Tent"} {firstUnitNumber},{" "}
+                        {equipmentName.trim() || "Tent"} {firstUnitNumber + 1}
+                        {quantity > 2
+                          ? `, … ${equipmentName.trim() || "Tent"} ${firstUnitNumber + quantity - 1}`
+                          : ""}
+                      </p>
+                      <small>
+                        Enter the base name above (for example LED or Tent).
+                        Inventory numbers increase automatically from the first
+                        number below.
+                      </small>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
               <TextField
                 name="id"
-                label="Inventory number"
+                label={
+                  !editId && quantity > 1
+                    ? "First inventory number"
+                    : "Inventory number"
+                }
                 required
                 defaultValue={editing?.id || nextId}
                 slotProps={{ input: { readOnly: !!editId } }}
@@ -1402,6 +1664,11 @@ export default function InventoryApp() {
               <TextField
                 name="cost"
                 label="Replacement cost (CAD)"
+                helperText={
+                  !editId && quantity > 1
+                    ? "Cost per individual item"
+                    : undefined
+                }
                 type="number"
                 required
                 defaultValue={editing?.cost ?? ""}
@@ -1453,7 +1720,11 @@ export default function InventoryApp() {
           <DialogActions>
             <Button onClick={() => setDialog(null)}>Cancel</Button>
             <Button type="submit" variant="contained">
-              {editId ? "Save changes" : "Add equipment"}
+              {editId
+                ? "Save changes"
+                : quantity > 1
+                  ? `Add ${quantity} items`
+                  : "Add equipment"}
             </Button>
           </DialogActions>
         </form>
@@ -1613,6 +1884,7 @@ export default function InventoryApp() {
               <Button
                 onClick={() => {
                   setEditId(detail.id);
+                  setFormError("");
                   setDetailId(null);
                   setDialog("equipment");
                 }}
@@ -1660,6 +1932,95 @@ export default function InventoryApp() {
             </DialogActions>
           </>
         ) : null}
+      </Dialog>
+
+      <Dialog
+        open={dialog === "bulk-checkout"}
+        onClose={() => setDialog(null)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <form onSubmit={saveBulkCheckout}>
+          <DialogTitle>
+            Check out {bulkItems.length} selected{" "}
+            {bulkItems.length === 1 ? "item" : "items"}
+            <IconButton
+              className="dialog-close"
+              aria-label="Close bulk checkout"
+              onClick={() => setDialog(null)}
+            >
+              <X size={19} />
+            </IconButton>
+          </DialogTitle>
+          <DialogContent>
+            <p className="dialog-intro">
+              Review the exact pieces going on this trip. The borrower, return
+              date, and trip notes will be recorded on every item.
+            </p>
+            {formError ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {formError}
+              </Alert>
+            ) : null}
+            {bulkBlocked.length ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                Some selected equipment is unavailable. Nothing will be checked
+                out until all selected items are available.
+              </Alert>
+            ) : null}
+            <ul className="bulk-item-list" aria-label="Items to check out">
+              {bulkItems.map((e) => (
+                <li key={e.id}>
+                  <GearIcon category={e.category} />
+                  <div>
+                    <strong>{e.name}</strong>
+                    <small>
+                      {e.id} · {e.section}
+                    </small>
+                  </div>
+                  <StatusBadge status={e.status} />
+                </li>
+              ))}
+            </ul>
+            <div className="form-grid">
+              <TextField
+                name="person"
+                label="Borrower / leader name"
+                required
+                className="span-2"
+                inputProps={{ maxLength: 100 }}
+              />
+              <TextField
+                name="due"
+                label="Expected return date"
+                type="date"
+                required
+                defaultValue={today()}
+                inputProps={{ min: today() }}
+                slotProps={{ inputLabel: { shrink: true } }}
+                className="span-2"
+              />
+              <TextField
+                name="notes"
+                label="Trip / notes (optional)"
+                multiline
+                rows={2}
+                className="span-2"
+              />
+            </div>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setDialog(null)}>Cancel</Button>
+            <Button
+              variant="contained"
+              type="submit"
+              disabled={!bulkItems.length || bulkBlocked.length > 0}
+            >
+              Confirm check out {bulkItems.length}{" "}
+              {bulkItems.length === 1 ? "item" : "items"}
+            </Button>
+          </DialogActions>
+        </form>
       </Dialog>
 
       <Dialog

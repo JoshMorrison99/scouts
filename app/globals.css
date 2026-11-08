@@ -1576,6 +1576,116 @@ p {
   font-size: 10px;
   color: #a5ae98;
 }
+.packing-instructions {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #7f8e73;
+  max-width: 720px;
+  margin-bottom: 16px;
+}
+.packing-selection {
+  margin: 0 19px 22px;
+  padding: 16px;
+  background: #f1f5eb;
+  border: 1px solid #e0e9d5;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.packing-selection strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.packing-selection small {
+  display: block;
+  font-size: 11px;
+  color: #87977a;
+  line-height: 1.6;
+  margin-top: 6px;
+}
+.packing-selection-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.packing-selection-actions .MuiButton-root {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.unit-preview {
+  background: #f1f5eb;
+  border: 1px solid #e0e9d5;
+  padding: 15px;
+  border-radius: 7px;
+}
+.unit-preview strong {
+  font-size: 12px;
+}
+.unit-preview p {
+  font-size: 13px;
+  margin: 8px 0;
+  color: #527344;
+}
+.unit-preview small {
+  font-size: 11px;
+  color: #8c9c7d;
+  line-height: 1.6;
+  display: block;
+}
+.bulk-item-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 25px;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid #e4eadc;
+  border-radius: 8px;
+}
+.bulk-item-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid #edf0e6;
+}
+.bulk-item-list li:last-child {
+  border: 0;
+}
+.bulk-item-list li > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.bulk-item-list strong {
+  font-size: 12px;
+  font-weight: 500;
+  display: block;
+}
+.bulk-item-list small {
+  display: block;
+  font-size: 10px;
+  color: #8c9c7d;
+  margin-top: 5px;
+}
+@media (max-width: 760px) {
+  .packing-selection {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 15px;
+  }
+  .packing-selection-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .packing-selection-actions .MuiButton-root {
+    font-size: 10px;
+  }
+  .packing-instructions {
+    font-size: 11px;
+  }
+}
 .print-area {
   display: none;
 }

@@ -16,6 +16,8 @@ Open the Local URL printed by Next.js. To create the static production export, r
 - Dashboard with live equipment counts, availability, repairs, shared equipment, section totals, and replacement value in CAD.
 - Equipment records with unique inventory numbers, descriptions, status, section ownership, purchase dates, inventory checks, repair comments, and season/trip tags.
 - Check-out and check-in forms, borrower and return date tracking, and repair completion.
+- Add multiple physical items at once: a base name, quantity, and first item number create labels such as **LED 1, LED 2, LED 3**, each with a separate inventory number and QR code. Replacement cost is per item. Continue an existing collection by changing the first item number. Existing records and backups remain compatible.
+- In Packing lists, choose tags, tick exact available units across pages, and use **Check out selected**. Review the full selection, then enter one borrower, return date, and optional trip note. Every selected item is checked out together and logged separately; unselected copies retain their status. Unavailable items cannot be selected. The selection stays after checkout for printing, and each item can be returned individually.
 - Search and combined filters. Packing lists match **all** selected tags. Select individual equipment or print the complete filtered list.
 - Locally generated QR labels linking to `/?item=INVENTORY-NUMBER`. Print an individual label or a sheet for selected or filtered items.
 - Activity log, mobile navigation, and JSON backup and restore in Settings.
