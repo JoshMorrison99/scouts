@@ -8,7 +8,7 @@ test("equipment survives a complete checkout, repair, QR, and packing-list lifec
   await page.goto("/");
   await expect(
     page.getByRole("heading", {
-      name: "A little preparation. A lot of adventure.",
+      name: "1st Kempenfelt Bay Scouting Group - Quartermaster Hub",
     }),
   ).toBeVisible();
   await page.screenshot({ path: "/tmp/scout-dashboard.png", fullPage: true });
@@ -143,7 +143,7 @@ test("mobile navigation, inventory filtering, and viewport remain usable", async
   await page.goto("/");
   await expect(
     page.getByRole("heading", {
-      name: "A little preparation. A lot of adventure.",
+      name: "1st Kempenfelt Bay Scouting Group - Quartermaster Hub",
     }),
   ).toBeVisible();
   await page.screenshot({ path: "/tmp/scout-mobile.png", fullPage: true });

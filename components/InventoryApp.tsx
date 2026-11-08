@@ -730,7 +730,7 @@ export default function InventoryApp() {
                 <div className="eyebrow">SCOUTS CANADA · EQUIPMENT HUB</div>
                 <h1>
                   {view === "Dashboard"
-                    ? "A little preparation. A lot of adventure."
+                    ? "1st Kempenfelt Bay Scouting Group - Quartermaster Hub"
                     : view}
                 </h1>
                 <p>
