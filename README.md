@@ -41,13 +41,13 @@ See [Supabase’s Google Auth guide](https://supabase.com/docs/guides/auth/socia
 
 ## Roles and administration
 
-| Role       | Permissions                                                                                                               |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Signed out | Sign-in screen only; inventory tables and RPCs are inaccessible.                                                          |
-| Pending    | View own approval status; no group inventory or mutation access.                                                          |
-| Member     | View inventory and history; print packing lists and QR labels; check items in/out; add comments; record inventory checks. |
-| Admin      | All member permissions; create/edit equipment; complete repairs; import equipment; approve, disable, and promote users.   |
-| Disabled   | No inventory reads or mutations, including with an existing access token.                                                 |
+| Role       | Permissions                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Signed out | Sign-in screen only; inventory tables and RPCs are inaccessible.                                                                |
+| Pending    | View own approval status; no group inventory or mutation access.                                                                |
+| Member     | View inventory and history; print packing lists and QR labels; check items in/out; add comments; record inventory checks.       |
+| Admin      | All member permissions; create/edit/discard equipment; complete repairs; import equipment; approve, disable, and promote users. |
+| Disabled   | No inventory reads or mutations, including with an existing access token.                                                       |
 
 Admins use **Settings → Administration → Member access**. Role changes are explicit and audited. The database rejects removal of the last admin. If no admin can sign in, the database owner can recover access in Supabase SQL Editor after independently verifying the intended account:
 
@@ -65,18 +65,20 @@ Application users cannot execute these SQL statements through the Data API. Role
 ## Shared equipment and checkout behavior
 
 - Each numbered physical item has its own unique KB inventory number, QR label, status, section, purchase/inventory dates, tags, replacement cost, and repair notes.
-- Add a base name plus quantity to create, for example, LED 1–5. Replacement cost is per physical item.
+- Add an equipment name plus quantity to create multiple units with the **same name**. Inventory numbers distinguish physical units (for example, Coleman two-burner stove — KB-0027, KB-0028, KB-0029). Replacement cost is per physical unit. Names may repeat; inventory numbers must remain unique.
+- Matching names appear as an expandable group in the equipment table. Open the dropdown to view, select, or inspect each unit by inventory number. Filters apply to individual units before grouping; pagination counts equipment types and keeps all matching units of a type together. Packing lists and QR labels continue to print individual units. Existing records and names are retained.
 - Packing lists match all selected tags. Tick specific available items, including across pages, and select **Check out selected**. The database validates every item and commits all checkouts together, or none if any item is unavailable. One borrower, due date, and trip note apply to the selection. Print the selected list after checkout; each item can be returned individually.
 - Unique active-loan constraints, a transaction lock, and mutation request IDs prevent double checkout and duplicate retries. Revision checks reject stale equipment edits.
+- Only admins can **Discard equipment** from an individual unit’s detail record. A reason and confirmation are required, and checked-out units must be returned first. Discarding removes the unit from active inventory, dashboard totals, sections, and packing/checkout lists. Its inventory number stays reserved. The record, discard date/reason/administrator, QR access, and checkout/activity history remain available under **Discarded equipment** for approved members. Discarded records are read-only in the hub and cannot be checked out or edited.
 - Equipment mutations and audit history are committed together. Clients have SELECT grants governed by RLS; writes go through narrowly authorized RPCs. Public RPC wrappers use security invoker; privileged implementations live in a non-exposed private schema, validate role, and have a fixed empty search path.
 - Refresh loads the shared database. Visible tabs refresh every 30 seconds and when focused. Failed saves are shown and never treated as successful local-only changes. There is no offline editing queue.
 - Old SC QR links resolve through shared aliases. New labels use KB numbers.
 
 ## Imports and exports
 
-Admins can review this browser’s previous local inventory or choose a version-1 JSON snapshot in Settings. Imports add records and never overwrite existing shared equipment. Conflicting numbers/names block the import; SC numbers are migrated before review. Imports are bounded to 1,000 items and 5 MB files.
+Admins can review this browser’s previous local inventory or choose a version-1 JSON snapshot in Settings. Imports add records and never overwrite existing shared equipment. Conflicting inventory numbers block the import; SC numbers are migrated before review. Imports are bounded to 1,000 items and 5 MB files.
 
-**Download inventory snapshot** exports current equipment, aliases, and the most recent 100 activity records. It is not a full database backup: complete checkout/audit history remains in Supabase. Configure and test database backup/restore through the Supabase project’s backup facilities according to the group’s retention needs. Existing local snapshots are left untouched.
+**Download inventory snapshot** exports current equipment, discarded records in a separate `discardedEquipment` array, aliases, and the most recent 100 activity records. It is not a full database backup: complete checkout/audit history remains in Supabase. Configure and test database backup/restore through the Supabase project’s backup facilities according to the group’s retention needs. Existing local snapshots are left untouched.
 
 ## Deploy
 
@@ -111,3 +113,5 @@ Browser tests require Google Chrome and a running local server at `http://localh
 `supabase/tests/access-and-checkout.sql` runs real database role/access and transaction checks using temporary auth fixtures inside a rollback transaction. It covers anonymous/pending/disabled denial, approved member reads, direct-write denial, privilege escalation denial, atomic and idempotent bulk checkout, return/repair history, stale-edit rejection, and last-admin protection. Run as the database owner against a test copy with the included 24 records. No test users or inventory changes are retained.
 
 A successful live Google login, the initial administrator activation, and a second member’s approval flow require actual Google accounts and must be checked after provider setup. Do not infer those flows are verified from browser mocks or a successful build.
+
+`supabase/tests/discard-equipment.sql` checks admin-only discard, member/direct-write denial, required reasons, active-loan and revision guards, retained checkout/audit history, idempotency, and prevention of inventory-number reuse. All test data is rolled back.

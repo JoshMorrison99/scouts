@@ -107,10 +107,7 @@ export default function AdminPanel() {
   }
   const conflicts =
     candidate?.items.filter((item) =>
-      equipment.some(
-        (e) =>
-          e.id === item.id || e.name.toLowerCase() === item.name.toLowerCase(),
-      ),
+      equipment.some((e) => e.id === item.id),
     ) || [];
   return (
     <div className="admin-panel">
@@ -198,9 +195,9 @@ export default function AdminPanel() {
             </p>
             {conflicts.length ? (
               <Alert severity="warning">
-                {conflicts.length} items use an existing inventory number or
-                name. No items will be imported. Resolve these duplicates in the
-                file before importing.
+                {conflicts.length} items use an existing inventory number. No
+                items will be imported. Resolve these duplicates in the file
+                before importing.
               </Alert>
             ) : null}
             <Button

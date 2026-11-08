@@ -23,6 +23,8 @@ import type { Equipment, Activity } from "@/lib/inventory";
 type Workspace = {
   profile: Profile;
   equipment: Equipment[];
+  discardedEquipment: Equipment[];
+  nextInventoryId: string | null;
   activity: Activity[];
   idAliases: Record<string, string>;
   busy: boolean;
@@ -67,6 +69,8 @@ export default function WorkspaceProvider({
     [error, setError] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null),
     [equipment, setEquipment] = useState<Equipment[]>([]),
+    [discardedEquipment, setDiscardedEquipment] = useState<Equipment[]>([]),
+    [nextInventoryId, setNextInventoryId] = useState<string | null>(null),
     [activity, setActivity] = useState<Activity[]>([]),
     [idAliases, setIdAliases] = useState<Record<string, string>>({});
   const refreshing = useRef(false),
@@ -95,6 +99,8 @@ export default function WorkspaceProvider({
         if (!next) {
           setProfile(null);
           setEquipment([]);
+          setDiscardedEquipment([]);
+          setNextInventoryId(null);
           setActivity([]);
           setIdAliases({});
         }
@@ -124,12 +130,14 @@ export default function WorkspaceProvider({
       setProfile(p);
       if (p.role !== "admin" && p.role !== "member") {
         setEquipment([]);
+        setDiscardedEquipment([]);
+        setNextInventoryId(null);
         setActivity([]);
         setIdAliases({});
         setError("");
         return;
       }
-      const [items, aliases, history] = await Promise.all([
+      const [items, aliases, history, inventoryNumber] = await Promise.all([
         readAll("equipment"),
         readAll("equipment_aliases"),
         getSupabase()
@@ -137,16 +145,21 @@ export default function WorkspaceProvider({
           .select("*")
           .order("date", { ascending: false })
           .limit(100),
+        p.role === "admin"
+          ? getSupabase().rpc("qm_next_inventory_id")
+          : Promise.resolve({ data: null, error: null }),
       ]);
       if (history.error) throw history.error;
+      if (inventoryNumber.error) throw inventoryNumber.error;
       if (current !== generation.current) return;
-      setEquipment(
-        items.map((e) => ({
-          ...e,
-          cost: Number(e.cost),
-          checked: e.checked || "",
-        })) as Equipment[],
-      );
+      const records = items.map((e) => ({
+        ...e,
+        cost: Number(e.cost),
+        checked: e.checked || "",
+      })) as Equipment[];
+      setEquipment(records.filter((e) => !e.discarded_at));
+      setDiscardedEquipment(records.filter((e) => !!e.discarded_at));
+      setNextInventoryId(inventoryNumber.data as string | null);
       setActivity(history.data as Activity[]);
       setIdAliases(
         Object.fromEntries(
@@ -316,6 +329,8 @@ export default function WorkspaceProvider({
       value={{
         profile,
         equipment,
+        discardedEquipment,
+        nextInventoryId,
         activity,
         idAliases,
         busy,

@@ -31,7 +31,7 @@ export function friendlyError(error: unknown) {
       ? String(error.message)
       : "The request could not be completed.";
   if (/duplicate key|unique constraint/i.test(message))
-    return "An inventory number or item name is already in use. Refresh the inventory and choose a different number or name.";
+    return "An inventory number is already in use. Refresh the inventory and choose a different inventory number.";
   if (/Failed to fetch|NetworkError|fetch failed/i.test(message))
     return "Cannot reach the database. Check your connection, then refresh before trying again.";
   return message;

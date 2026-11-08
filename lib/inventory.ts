@@ -17,6 +17,10 @@ export const tags = [
 export type Status =
   "Available" | "Checked out" | "Needs repair" | "Not available";
 export type Equipment = {
+  discarded_at?: string | null;
+  discarded_by?: string | null;
+  discarded_by_name?: string | null;
+  discard_reason?: string;
   revision?: number;
   id: string;
   name: string;
@@ -33,12 +37,30 @@ export type Equipment = {
   due?: string;
 };
 export type Activity = {
+  item_id?: string | null;
   id: string;
   item: string;
   action: string;
   person: string;
   date: string;
 };
+
+export type EquipmentGroup = { key: string; name: string; items: Equipment[] };
+export function groupEquipment(equipment: Equipment[]): EquipmentGroup[] {
+  const groups = new Map<string, EquipmentGroup>();
+  for (const item of equipment) {
+    const key = item.name.trim().replace(/\s+/g, " ").toLowerCase();
+    const group = groups.get(key);
+    if (group) group.items.push(item);
+    else groups.set(key, { key, name: item.name.trim(), items: [item] });
+  }
+  for (const group of groups.values()) {
+    group.items.sort((a, b) =>
+      a.id.localeCompare(b.id, "en", { numeric: true }),
+    );
+  }
+  return [...groups.values()];
+}
 
 export const kbInventoryId = (id: string) =>
   id.trim().toUpperCase().replace(/^SC-/, "KB-");

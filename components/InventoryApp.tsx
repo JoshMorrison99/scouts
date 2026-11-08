@@ -25,6 +25,7 @@ import {
   FormControlLabel,
 } from "@mui/material";
 import {
+  Archive,
   LayoutDashboard,
   Package,
   ArrowLeftRight,
@@ -46,27 +47,16 @@ import {
   QrCode,
   X,
   Tent,
-  Flame,
-  Backpack,
-  ShieldPlus,
-  BedDouble,
-  Lightbulb,
-  Compass,
-  Armchair,
-  Waves,
-  Snowflake,
   Check,
   CircleCheck,
   CircleAlert,
   Clock3,
   Download,
-  Leaf,
   TreePine,
   LogOut,
   MapPin,
   CheckCheck,
   Menu,
-  ExternalLink,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -77,13 +67,15 @@ import {
   today,
   kbInventoryId,
   resolveInventoryId,
+  groupEquipment,
   type Equipment,
-  type Activity,
   type Status,
 } from "@/lib/inventory";
 import CampIllustration from "./CampIllustration";
 import { useWorkspace } from "./WorkspaceProvider";
 import AdminPanel from "./AdminPanel";
+import EquipmentTable from "./EquipmentTable";
+import { GearIcon, StatusBadge } from "./EquipmentVisuals";
 
 const theme = createTheme({
   palette: {
@@ -128,41 +120,12 @@ const statusOptions: Status[] = [
 const navItems = [
   { name: "Dashboard", icon: LayoutDashboard },
   { name: "All equipment", icon: Package },
+  { name: "Discarded equipment", icon: Archive },
   { name: "Check in / out", icon: ArrowLeftRight },
   { name: "Repairs & maintenance", icon: Wrench },
   { name: "Sections", icon: Users },
   { name: "Packing lists", icon: ClipboardList },
 ];
-const categoryIcon: Record<string, typeof Tent> = {
-  Shelter: Tent,
-  Cooking: Flame,
-  "Packs & bags": Backpack,
-  Safety: ShieldPlus,
-  Sleeping: BedDouble,
-  Lighting: Lightbulb,
-  "Water sports": Waves,
-  Navigation: Compass,
-  Furniture: Armchair,
-  "Winter gear": Snowflake,
-};
-function StatusBadge({ status }: { status: Status }) {
-  return (
-    <span
-      className={`status-badge ${status.toLowerCase().replaceAll(" ", "-")}`}
-    >
-      <i />
-      {status}
-    </span>
-  );
-}
-function GearIcon({ category }: { category: string }) {
-  const Icon = categoryIcon[category] || Package;
-  return (
-    <div className={`gear-icon gear-${category.split(" ")[0].toLowerCase()}`}>
-      <Icon size={25} strokeWidth={1.5} />
-    </div>
-  );
-}
 function FieldSelect({
   label,
   value,
@@ -197,6 +160,8 @@ function FieldSelect({
 export default function InventoryApp() {
   const {
     equipment,
+    discardedEquipment,
+    nextInventoryId,
     activity,
     idAliases,
     profile,
@@ -236,11 +201,14 @@ export default function InventoryApp() {
     [toast, setToast] = useState("");
   const [printMode, setPrintMode] = useState<"list" | "labels">("list");
   const [quantity, setQuantity] = useState(1);
-  const [firstUnitNumber, setFirstUnitNumber] = useState(1);
   const [equipmentName, setEquipmentName] = useState("");
+  const [firstInventoryId, setFirstInventoryId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
   const [bulkIds, setBulkIds] = useState<string[]>([]);
-  const detail = equipment.find(
+  const [discardId, setDiscardId] = useState<string | null>(null);
+  const [discardReason, setDiscardReason] = useState("");
+  const discardItem = equipment.find((e) => e.id === discardId);
+  const detail = [...equipment, ...discardedEquipment].find(
     (e) => e.id === (detailId ? resolveInventoryId(detailId, idAliases) : null),
   );
   useEffect(() => {
@@ -254,27 +222,32 @@ export default function InventoryApp() {
     repair: equipment.filter((e) => e.status === "Needs repair").length,
     shared: equipment.filter((e) => e.section === "Shared").length,
   };
-  const filtered = equipment.filter(
+  const inventoryForView =
+    view === "Discarded equipment" ? discardedEquipment : equipment;
+  const filtered = inventoryForView.filter(
     (e) =>
       `${e.name} ${e.id} ${e.description} ${e.category}`
         .toLowerCase()
         .includes(query.toLowerCase()) &&
       (statusFilter === "All statuses" ||
-        (statusFilter === "Not available (all)"
-          ? e.status !== "Available"
-          : e.status === statusFilter)) &&
+        (statusFilter === "Discarded"
+          ? !!e.discarded_at
+          : statusFilter === "Not available (all)"
+            ? e.status !== "Available"
+            : e.status === statusFilter)) &&
       (sectionFilter === "All sections" || e.section === sectionFilter) &&
       (categoryFilter === "All categories" || e.category === categoryFilter) &&
       tagFilter.every((t) => e.tags.includes(t)) &&
       (view !== "Repairs & maintenance" || e.status === "Needs repair"),
   );
+  const equipmentGroups = groupEquipment(filtered);
   const pageSize = view === "Dashboard" ? 5 : 8;
   const safePage = Math.min(
     page,
-    Math.max(0, Math.ceil(filtered.length / pageSize) - 1),
+    Math.max(0, Math.ceil(equipmentGroups.length / pageSize) - 1),
   );
   const printItems = selected.length
-    ? equipment.filter((e) => selected.includes(e.id))
+    ? inventoryForView.filter((e) => selected.includes(e.id))
     : filtered;
   const selectedItems = equipment.filter((e) => selected.includes(e.id));
   const selectedAvailable = selectedItems.filter(
@@ -348,7 +321,13 @@ export default function InventoryApp() {
   }
   function exportData() {
     const blob = new Blob(
-      [JSON.stringify({ version: 1, equipment, activity, idAliases }, null, 2)],
+      [
+        JSON.stringify(
+          { version: 1, equipment, discardedEquipment, activity, idAliases },
+          null,
+          2,
+        ),
+      ],
       { type: "application/json" },
     );
     const a = document.createElement("a");
@@ -389,17 +368,8 @@ export default function InventoryApp() {
     if (!item.name || !id || !Number.isFinite(item.cost) || item.cost < 0)
       return;
     const count = editId ? 1 : quantity;
-    if (
-      !Number.isInteger(count) ||
-      count < 1 ||
-      count > 100 ||
-      (!editId &&
-        count > 1 &&
-        (!Number.isInteger(firstUnitNumber) || firstUnitNumber < 1))
-    ) {
-      setFormError(
-        "Use a whole quantity from 1 to 100 and a positive first item number.",
-      );
+    if (!Number.isInteger(count) || count < 1 || count > 100) {
+      setFormError("Use a whole quantity from 1 to 100.");
       return;
     }
     const idParts = id.match(/^(.*?)(\d+)$/);
@@ -415,20 +385,17 @@ export default function InventoryApp() {
         count > 1 && idParts
           ? `${idParts[1]}${String(Number(idParts[2]) + i).padStart(idParts[2].length, "0")}`
           : id,
-      name: count > 1 ? `${item.name} ${firstUnitNumber + i}` : item.name,
+      name: item.name,
       tags: [...item.tags],
     }));
     const conflict = newItems.find((unit) =>
       equipment.some(
-        (e) =>
-          e.id !== editId &&
-          (e.id.toUpperCase() === unit.id.toUpperCase() ||
-            e.name.toLowerCase() === unit.name.toLowerCase()),
+        (e) => e.id !== editId && e.id.toUpperCase() === unit.id.toUpperCase(),
       ),
     );
     if (conflict) {
       setFormError(
-        `“${conflict.name}” or inventory number ${conflict.id} is already in use. Choose a different name, first item number, or inventory number.`,
+        `Inventory number ${conflict.id} is already in use. Choose a different first inventory number.`,
       );
       return;
     }
@@ -485,7 +452,14 @@ export default function InventoryApp() {
     setToast(`${item.name} ${isOut ? "checked out" : "checked in"}`);
   }
   const editing = equipment.find((e) => e.id === editId);
-  const nextId = `KB-${String(Math.max(0, ...equipment.map((e) => Number(e.id.match(/^KB-(\d+)$/)?.[1]) || 0)) + 1).padStart(4, "0")}`;
+  const nextId =
+    nextInventoryId ||
+    `KB-${String(Math.max(0, ...[...equipment, ...discardedEquipment].map((e) => Number(e.id.match(/^KB-(\d+)$/)?.[1]) || 0)) + 1).padStart(4, "0")}`;
+  const previewFirstId = kbInventoryId(firstInventoryId ?? nextId);
+  const previewParts = previewFirstId.match(/^(.*?)(\d+)$/);
+  const previewLastId = previewParts
+    ? `${previewParts[1]}${String(Number(previewParts[2]) + quantity - 1).padStart(previewParts[2].length, "0")}`
+    : null;
 
   return (
     <ThemeProvider theme={theme}>
@@ -530,6 +504,10 @@ export default function InventoryApp() {
                 <span>{name}</span>
                 {name === "Repairs & maintenance" && counts.repair > 0 ? (
                   <b className="nav-count">{counts.repair}</b>
+                ) : null}
+                {name === "Discarded equipment" &&
+                discardedEquipment.length > 0 ? (
+                  <b className="nav-count">{discardedEquipment.length}</b>
                 ) : null}
               </button>
             ))}
@@ -661,7 +639,9 @@ export default function InventoryApp() {
                           ? "Keep track of what’s out, who has it, and when it’s coming back."
                           : view === "Sections"
                             ? "A clear view of the equipment each section calls its own."
-                            : "Every piece of gear, ready for its next chapter."}
+                            : view === "Discarded equipment"
+                              ? "Removed from service, retained for your records."
+                              : "Every piece of gear, ready for its next chapter."}
                 </p>
               </div>
               <Button
@@ -671,8 +651,8 @@ export default function InventoryApp() {
                 onClick={() => {
                   setEditId(null);
                   setQuantity(1);
-                  setFirstUnitNumber(1);
                   setEquipmentName("");
+                  setFirstInventoryId(null);
                   setFormError("");
                   setDialog("equipment");
                 }}
@@ -711,7 +691,7 @@ export default function InventoryApp() {
                 <section className="stats-grid">
                   {[
                     {
-                      label: "Total equipment",
+                      label: "Active equipment",
                       value: counts.total,
                       icon: Package,
                       sub: `${counts.shared} shared across sections`,
@@ -884,6 +864,7 @@ export default function InventoryApp() {
             {[
               "Dashboard",
               "All equipment",
+              "Discarded equipment",
               "Repairs & maintenance",
               "Packing lists",
             ].includes(view) ? (
@@ -900,7 +881,9 @@ export default function InventoryApp() {
                             ? "Build your packing list"
                             : view === "Repairs & maintenance"
                               ? "Equipment needing attention"
-                              : "Equipment inventory"}
+                              : view === "Discarded equipment"
+                                ? "Discarded equipment records"
+                                : "Equipment inventory"}
                       </h2>
                       <span className="count-chip">
                         {filtered.length} items
@@ -945,7 +928,7 @@ export default function InventoryApp() {
                       </div>
                       <p className="packing-instructions">
                         Set your tags, tick the individual items you need, then
-                        check them out together. Each numbered item has its own
+                        check them out together. Each physical unit has its own
                         inventory record and QR label.
                       </p>
                       <div className="tag-buttons">
@@ -988,7 +971,7 @@ export default function InventoryApp() {
                             ? "Checked out. Print your selected list, or clear the selection to start another."
                             : selectedItems.length
                               ? "One borrower and return date for the whole selection."
-                              : "Choose available items below, such as Tent 1, Tent 2, and LED 1."}
+                              : "Expand an equipment type and choose the inventory numbers you need."}
                         </small>
                       </div>
                       <div className="packing-selection-actions">
@@ -1067,11 +1050,15 @@ export default function InventoryApp() {
                       <FieldSelect
                         label="Status"
                         value={statusFilter}
-                        options={[
-                          "All statuses",
-                          "Not available (all)",
-                          ...statusOptions,
-                        ]}
+                        options={
+                          view === "Discarded equipment"
+                            ? ["All statuses", "Discarded"]
+                            : [
+                                "All statuses",
+                                "Not available (all)",
+                                ...statusOptions,
+                              ]
+                        }
                         onChange={(v) => {
                           setStatusFilter(v);
                           setPage(0);
@@ -1139,131 +1126,17 @@ export default function InventoryApp() {
                       </button>
                     </div>
                   ) : null}
-                  <div className="table-scroll">
-                    <table className="equipment-table">
-                      <thead>
-                        <tr>
-                          <th className="checkbox-cell">
-                            <Checkbox
-                              size="small"
-                              checked={
-                                selectableItems.length > 0 &&
-                                selectableItems.every((e) =>
-                                  selected.includes(e.id),
-                                )
-                              }
-                              indeterminate={
-                                selectableItems.some((e) =>
-                                  selected.includes(e.id),
-                                ) &&
-                                !selectableItems.every((e) =>
-                                  selected.includes(e.id),
-                                )
-                              }
-                              onChange={(_, checked) =>
-                                setSelected(
-                                  checked
-                                    ? selectableItems.map((e) => e.id)
-                                    : [],
-                                )
-                              }
-                              disabled={!selectableItems.length}
-                              slotProps={{
-                                input: {
-                                  "aria-label":
-                                    view === "Packing lists"
-                                      ? "Select all available filtered equipment"
-                                      : "Select all filtered equipment",
-                                },
-                              }}
-                            />
-                          </th>
-                          <th>Equipment</th>
-                          <th>Status</th>
-                          <th>Section</th>
-                          {view !== "Dashboard" ? (
-                            <th>Last inventory check</th>
-                          ) : null}
-                          <th className="row-action" />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filtered
-                          .slice(safePage * pageSize, (safePage + 1) * pageSize)
-                          .map((e) => (
-                            <tr key={e.id}>
-                              <td className="checkbox-cell">
-                                <Checkbox
-                                  size="small"
-                                  inputProps={{
-                                    "aria-label": `Select ${e.name}`,
-                                  }}
-                                  checked={selected.includes(e.id)}
-                                  disabled={
-                                    view === "Packing lists" &&
-                                    e.status !== "Available"
-                                  }
-                                  onChange={(_, checked) =>
-                                    setSelected((old) =>
-                                      checked
-                                        ? [...old, e.id]
-                                        : old.filter((id) => id !== e.id),
-                                    )
-                                  }
-                                />
-                              </td>
-                              <td>
-                                <button
-                                  className="equipment-name"
-                                  onClick={() => setDetailId(e.id)}
-                                >
-                                  <GearIcon category={e.category} />
-                                  <span>
-                                    <strong>{e.name}</strong>
-                                    <small>
-                                      {e.id} <b>·</b> {e.category}
-                                    </small>
-                                  </span>
-                                </button>
-                              </td>
-                              <td>
-                                <StatusBadge status={e.status} />
-                              </td>
-                              <td>
-                                <span
-                                  className={`section-label ${e.section === "Shared" ? "shared" : ""}`}
-                                >
-                                  {e.section === "Shared" ? (
-                                    <Users size={12} />
-                                  ) : (
-                                    <span
-                                      className={`small-section-dot section-${sections.indexOf(e.section)}`}
-                                    />
-                                  )}{" "}
-                                  {e.section === "Shared"
-                                    ? "Shared"
-                                    : e.section.replace(" Scouts", "")}
-                                </span>
-                              </td>
-                              {view !== "Dashboard" ? (
-                                <td className="date-cell">
-                                  {dateLabel(e.checked)}
-                                </td>
-                              ) : null}
-                              <td className="row-action">
-                                <IconButton
-                                  size="small"
-                                  aria-label={`View ${e.name}`}
-                                  onClick={() => setDetailId(e.id)}
-                                >
-                                  <ChevronRight size={17} />
-                                </IconButton>
-                              </td>
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <EquipmentTable
+                    groups={equipmentGroups.slice(
+                      safePage * pageSize,
+                      (safePage + 1) * pageSize,
+                    )}
+                    selectableItems={selectableItems}
+                    selected={selected}
+                    setSelected={setSelected}
+                    view={view}
+                    onOpen={setDetailId}
+                  />
                   {!filtered.length ? (
                     <div className="empty-state">
                       <Search size={28} />
@@ -1274,9 +1147,11 @@ export default function InventoryApp() {
                   <div className="table-footer">
                     <span>
                       {filtered.length
-                        ? `${safePage * pageSize + 1}–${Math.min((safePage + 1) * pageSize, filtered.length)}`
+                        ? `${safePage * pageSize + 1}–${Math.min((safePage + 1) * pageSize, equipmentGroups.length)}`
                         : "0"}{" "}
-                      of {filtered.length} items
+                      of {equipmentGroups.length} equipment{" "}
+                      {equipmentGroups.length === 1 ? "type" : "types"} ·{" "}
+                      {filtered.length} items
                       {selected.length ? ` · ${selected.length} selected` : ""}
                     </span>
                     <div>
@@ -1292,7 +1167,9 @@ export default function InventoryApp() {
                       <IconButton
                         size="small"
                         aria-label="Next page"
-                        disabled={(safePage + 1) * pageSize >= filtered.length}
+                        disabled={
+                          (safePage + 1) * pageSize >= equipmentGroups.length
+                        }
                         onClick={() => setPage(safePage + 1)}
                       >
                         <ChevronRight size={16} />
@@ -1408,6 +1285,11 @@ export default function InventoryApp() {
                           <strong>{a.item}</strong>
                         </p>
                         <small>
+                          {a.item_id ? (
+                            <>
+                              {a.item_id} <b>·</b>{" "}
+                            </>
+                          ) : null}
                           {a.action} <b>·</b> {a.person}
                         </small>
                         <time>{dateLabel(a.date)}</time>
@@ -1455,7 +1337,7 @@ export default function InventoryApp() {
             <p className="dialog-intro">
               {editId
                 ? "Update this individual piece of equipment."
-                : "Add one item, or create several numbered items of the same type. Every item gets its own inventory number, status, and QR code."}
+                : "Add one or several units with the same equipment name. Each physical unit is identified by its own inventory number and has its own status and QR code."}
             </p>
             {formError ? (
               <Alert severity="error" sx={{ mb: 2 }}>
@@ -1483,30 +1365,21 @@ export default function InventoryApp() {
                     inputProps={{ min: 1, max: 100, step: 1 }}
                     helperText="Each physical item is tracked separately."
                   />
-                  <TextField
-                    label="First item number"
-                    type="number"
-                    required={quantity > 1}
-                    disabled={quantity <= 1}
-                    value={firstUnitNumber}
-                    onChange={(e) => setFirstUnitNumber(Number(e.target.value))}
-                    inputProps={{ min: 1, step: 1 }}
-                    helperText="Continue numbering an existing collection."
-                  />
                   {quantity > 1 ? (
                     <div className="unit-preview span-2">
                       <strong>Items to create</strong>
                       <p>
-                        {equipmentName.trim() || "Tent"} {firstUnitNumber},{" "}
-                        {equipmentName.trim() || "Tent"} {firstUnitNumber + 1}
-                        {quantity > 2
-                          ? `, … ${equipmentName.trim() || "Tent"} ${firstUnitNumber + quantity - 1}`
-                          : ""}
+                        {quantity} ×{" "}
+                        {equipmentName.trim() || "Coleman two-burner stove"}
                       </p>
+                      {previewLastId ? (
+                        <p className="unit-number-preview">
+                          {previewFirstId} — {previewLastId}
+                        </p>
+                      ) : null}
                       <small>
-                        Enter the base name above (for example LED or Tent).
-                        Inventory numbers increase automatically from the first
-                        number below.
+                        All units keep this name. Each gets a separate inventory
+                        number, starting at the first inventory number below.
                       </small>
                     </div>
                   ) : null}
@@ -1520,7 +1393,8 @@ export default function InventoryApp() {
                     : "Inventory number"
                 }
                 required
-                defaultValue={editing?.id || nextId}
+                value={editing?.id ?? firstInventoryId ?? nextId}
+                onChange={(e) => setFirstInventoryId(e.target.value)}
                 slotProps={{ input: { readOnly: !!editId } }}
                 inputProps={{ pattern: "[A-Za-z0-9-]+", maxLength: 30 }}
               />
@@ -1689,7 +1563,18 @@ export default function InventoryApp() {
                   </p>
                 </div>
               </div>
-              <StatusBadge status={detail.status} />
+              <StatusBadge
+                status={detail.discarded_at ? "Discarded" : detail.status}
+              />
+              {detail.discarded_at ? (
+                <Alert severity="warning" sx={{ my: 2 }}>
+                  <strong>Discarded {dateLabel(detail.discarded_at)}</strong>
+                  {detail.discarded_by_name
+                    ? ` by ${detail.discarded_by_name}`
+                    : ""}
+                  <p className="discard-reason">{detail.discard_reason}</p>
+                </Alert>
+              ) : null}
               <p className="detail-description">{detail.description}</p>
               <div className="detail-grid">
                 <div>
@@ -1762,90 +1647,208 @@ export default function InventoryApp() {
                     "No repairs or comments recorded. Ready for a fresh adventure."}
                 </p>
               </div>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!note.trim()) return;
-                  if (
-                    await mutate("comment", {
-                      ids: [detail.id],
-                      notes: note.trim(),
-                    })
-                  ) {
-                    setNote("");
-                    setToast("Comment saved");
-                  }
-                }}
-              >
-                <TextField
-                  fullWidth
-                  label="Add a comment"
-                  multiline
-                  minRows={2}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                />
-                <Button
-                  type="submit"
-                  size="small"
-                  disabled={busy || !note.trim()}
-                >
-                  Save comment
-                </Button>
-              </form>
-              <button
-                className="inventory-check-button"
-                disabled={busy}
-                onClick={async () => {
-                  if (await mutate("inventory_check", { ids: [detail.id] }))
-                    setToast("Inventory check recorded for today");
-                }}
-              >
-                <CheckCheck size={16} /> Mark inventory checked today
-              </button>
+              {!detail.discarded_at ? (
+                <>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!note.trim()) return;
+                      if (
+                        await mutate("comment", {
+                          ids: [detail.id],
+                          notes: note.trim(),
+                        })
+                      ) {
+                        setNote("");
+                        setToast("Comment saved");
+                      }
+                    }}
+                  >
+                    <TextField
+                      fullWidth
+                      label="Add a comment"
+                      multiline
+                      minRows={2}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      size="small"
+                      disabled={busy || !note.trim()}
+                    >
+                      Save comment
+                    </Button>
+                  </form>
+                  <button
+                    className="inventory-check-button"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (await mutate("inventory_check", { ids: [detail.id] }))
+                        setToast("Inventory check recorded for today");
+                    }}
+                  >
+                    <CheckCheck size={16} /> Mark inventory checked today
+                  </button>
+                </>
+              ) : null}
+              {isAdmin && !detail.discarded_at ? (
+                <div className="discard-action">
+                  <Button
+                    color="warning"
+                    variant="outlined"
+                    startIcon={<Archive size={16} />}
+                    disabled={busy || detail.status === "Checked out"}
+                    onClick={() => {
+                      setDiscardId(detail.id);
+                      setDiscardReason("");
+                      setDetailId(null);
+                    }}
+                  >
+                    Discard equipment
+                  </Button>
+                  {detail.status === "Checked out" ? (
+                    <small>Check this unit in before discarding it.</small>
+                  ) : (
+                    <small>
+                      Remove this unit from service while keeping its record and
+                      history.
+                    </small>
+                  )}
+                </div>
+              ) : null}
             </DialogContent>
             <DialogActions className="detail-actions">
-              <Button
-                disabled={!isAdmin || busy}
-                onClick={() => {
-                  setEditId(detail.id);
-                  setFormError("");
-                  setDetailId(null);
-                  setDialog("equipment");
-                }}
-              >
-                Edit equipment
-              </Button>
-              {detail.status === "Needs repair" && isAdmin ? (
-                <Button
-                  variant="contained"
-                  disabled={busy}
-                  onClick={async () => {
-                    if (await mutate("repair", { ids: [detail.id] }))
-                      setToast("Repair completed. Equipment is available.");
-                  }}
-                  startIcon={<Check size={16} />}
-                >
-                  Mark repaired
-                </Button>
-              ) : detail.status === "Available" ? (
-                <Button
-                  variant="contained"
-                  onClick={() => startTransaction("checkout", detail.id)}
-                >
-                  Check out
-                </Button>
-              ) : detail.status === "Checked out" ? (
-                <Button
-                  variant="contained"
-                  onClick={() => startTransaction("checkin", detail.id)}
-                >
-                  Check in
-                </Button>
-              ) : null}
+              {!detail.discarded_at ? (
+                <>
+                  <Button
+                    disabled={!isAdmin || busy}
+                    onClick={() => {
+                      setEditId(detail.id);
+                      setFormError("");
+                      setDetailId(null);
+                      setDialog("equipment");
+                    }}
+                  >
+                    Edit equipment
+                  </Button>
+                  {detail.status === "Needs repair" && isAdmin ? (
+                    <Button
+                      variant="contained"
+                      disabled={busy}
+                      onClick={async () => {
+                        if (await mutate("repair", { ids: [detail.id] }))
+                          setToast("Repair completed. Equipment is available.");
+                      }}
+                      startIcon={<Check size={16} />}
+                    >
+                      Mark repaired
+                    </Button>
+                  ) : detail.status === "Available" ? (
+                    <Button
+                      variant="contained"
+                      onClick={() => startTransaction("checkout", detail.id)}
+                    >
+                      Check out
+                    </Button>
+                  ) : detail.status === "Checked out" ? (
+                    <Button
+                      variant="contained"
+                      onClick={() => startTransaction("checkin", detail.id)}
+                    >
+                      Check in
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <Button onClick={() => setDetailId(null)}>Close</Button>
+              )}
             </DialogActions>
           </>
         ) : null}
+      </Dialog>
+
+      <Dialog
+        open={!!discardItem}
+        onClose={() => {
+          if (!busy) {
+            setDetailId(discardId);
+            setDiscardId(null);
+          }
+        }}
+        fullWidth
+        maxWidth="xs"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!isAdmin || !discardItem || !discardReason.trim()) return;
+            const id = discardItem.id;
+            if (
+              await mutate("discard_equipment", {
+                id,
+                expectedRevision: discardItem.revision,
+                reason: discardReason.trim(),
+              })
+            ) {
+              setDiscardId(null);
+              setDiscardReason("");
+              navigate("Discarded equipment");
+              setQuery(id);
+              setToast(
+                `${id} marked as discarded. Its record and history are retained.`,
+              );
+            }
+          }}
+        >
+          <DialogTitle>Discard equipment</DialogTitle>
+          <DialogContent>
+            {error ? (
+              <Alert severity="error" sx={{ mb: 2 }}>
+                {error}
+              </Alert>
+            ) : null}
+            <p className="dialog-intro">
+              Remove this physical unit from active inventory? It will stay in
+              Discarded equipment, with its inventory number, reason, and
+              history.
+            </p>
+            <div className="discard-summary">
+              <strong>{discardItem?.name}</strong>
+              <span>{discardItem?.id}</span>
+            </div>
+            <TextField
+              autoFocus
+              fullWidth
+              required
+              multiline
+              rows={3}
+              label="Reason for discarding"
+              value={discardReason}
+              onChange={(e) => setDiscardReason(e.target.value)}
+              inputProps={{ maxLength: 5000 }}
+            />
+          </DialogContent>
+          <DialogActions>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setDetailId(discardId);
+                setDiscardId(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="contained"
+              color="warning"
+              type="submit"
+              disabled={busy || !discardReason.trim() || !isAdmin}
+            >
+              Confirm discard
+            </Button>
+          </DialogActions>
+        </form>
       </Dialog>
 
       <Dialog
@@ -2073,7 +2076,7 @@ export default function InventoryApp() {
               const u = new URL(scanValue);
               id = (u.searchParams.get("item") || "").toUpperCase();
             } catch {}
-            const found = equipment.find(
+            const found = [...equipment, ...discardedEquipment].find(
               (item) => item.id === resolveInventoryId(id, idAliases),
             );
             if (found) {
@@ -2223,6 +2226,7 @@ export default function InventoryApp() {
                   <div>
                     <strong>{a.item}</strong>
                     <p>
+                      {a.item_id ? `${a.item_id} · ` : ""}
                       {a.action} · {a.person}
                     </p>
                     <small>{dateLabel(a.date)}</small>
@@ -2307,9 +2311,13 @@ export default function InventoryApp() {
                       <br />
                       {e.id}
                     </td>
-                    <td>{e.status}</td>
+                    <td>{e.discarded_at ? "Discarded" : e.status}</td>
                     <td>{e.section}</td>
-                    <td>{e.notes}</td>
+                    <td>
+                      {e.discarded_at
+                        ? `Discarded ${dateLabel(e.discarded_at)}: ${e.discard_reason}\n${e.notes}`
+                        : e.notes}
+                    </td>
                   </tr>
                 ))}
               </tbody>
